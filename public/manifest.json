@@ -1,0 +1,18 @@
+{
+  "name": "Академія 3D-Друку для Юного Інженера",
+  "short_name": "3D Академія",
+  "description": "Веселий курс 3D-друку, мульт-лекції, читання по складах і 3D-Майстерня для дитини 6 років",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f0f7ff",
+  "theme_color": "#2563eb",
+  "lang": "uk",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

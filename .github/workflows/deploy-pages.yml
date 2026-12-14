@@ -1,0 +1,63 @@
+name: Generate Ukrainian Audio & Deploy to GitHub Pages
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+    inputs:
+      voice:
+        description: "Український голос озвучки (ostap — чоловічий, polina — жіночий)"
+        required: true
+        default: "ostap"
+        type: choice
+        options:
+          - ostap
+          - polina
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install edge-tts
+        run: pip install --upgrade edge-tts
+
+      - name: Generate all 83 Ukrainian MP3 voice clips
+        run: python3 generate_uk_audio.py --voice "${{ inputs.voice || 'ostap' }}"
+
+      - name: Verify generated MP3 files
+        run: |
+          COUNT=$(ls -1 public/audio/*.mp3 | wc -l)
+          echo "Generated $COUNT MP3 files!"
+          test "$COUNT" -ge 80
+
+      - name: Setup GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload public/ artifact for Pages
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: "public"
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
