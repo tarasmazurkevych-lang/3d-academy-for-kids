@@ -4,14 +4,16 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>Академія 3D-Друку — Вчимося 3D і Читати!</title>
-    <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="3D Академія" />
   <meta name="theme-color" content="#2563eb" />
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="apple-touch-icon" href="./icon.svg" />
-  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
+  <link rel="stylesheet" href="./tailwind.css" />
   <style>
     :root {
       --background: #f0f7ff;
@@ -601,7 +603,7 @@ function selectManualVoice(uri) {
 
 function testUkVoice() {
   detectUkVoice(true);
-  speakText('Привіт! Я Робот Кубик! Ми вчимося створювати 3D-іграшки і читати по складах!', null, true);
+  speakTTS('Привіт! Я Робот Кубик! Ми вчимося створювати 3D-іграшки і читати по складах!', null, true);
 }
 
 if ('speechSynthesis' in window) {
@@ -822,32 +824,40 @@ function stopDadRecording() {
   }
 }
 
+let sharedAudioToken = 0;
 function playSharedUrl(url, onDone = null, onErr = null, rate = 1.0) {
   stopActiveAudio();
   if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+  const token = ++sharedAudioToken;
+  const isCurrent = () => token === sharedAudioToken;
   activeAudioEl = sharedAudio;
   sharedAudio.src = url;
   sharedAudio.playbackRate = rate;
   sharedAudio.onended = () => {
+    if (!isCurrent()) return;
     sharedAudio.onended = null;
     sharedAudio.onerror = null;
     activeAudioEl = null;
     if (onDone) onDone();
   };
+  // A real load error (file missing / offline without cache)
   sharedAudio.onerror = () => {
+    if (!isCurrent()) return;
     sharedAudio.onended = null;
     sharedAudio.onerror = null;
     activeAudioEl = null;
-    if (onErr) onErr();
+    if (onErr) onErr(true);
     else if (onDone) onDone();
   };
   const p = sharedAudio.play();
   if (p && typeof p.catch === "function") {
-    p.catch(() => {
+    p.catch(err => {
+      // Interrupted by the next sound (child tapped again) -> not an error, stay quiet
+      if (!isCurrent() || (err && err.name === 'AbortError')) return;
       sharedAudio.onended = null;
       sharedAudio.onerror = null;
       activeAudioEl = null;
-      if (onErr) onErr();
+      if (onErr) onErr(false);
       else if (onDone) onDone();
     });
   }
@@ -860,6 +870,55 @@ function playDadClipOnly(key, onDone = null) {
   return playSharedUrl(url, onDone, null, 1.0);
 }
 
+// ==================== STUDIO MP3 INDEX ====================
+// Every fixed phrase of the app has its own MP3 in ./audio/ (generated in GitHub Actions).
+// Cartoon/word/quiz clips use named keys (ep0_s0, word_kub ...); all other phrases use
+// phraseKey(text) = "p_" + FNV-1a hash of the text. ./audio/index.json lists what exists.
+function phraseKey(text) {
+  const str = String(text).replace(/\s+/g, ' ').trim();
+  let h = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return 'p_' + h.toString(16).padStart(8, '0');
+}
+let mp3Index = null;          // Set of keys from ./audio/index.json (null = not loaded yet)
+const missingMp3s = new Set(); // keys that failed to load
+fetch('./audio/index.json', { cache: 'no-cache' })
+  .then(r => r.ok ? r.json() : null)
+  .then(j => { if (j && Array.isArray(j.keys)) mp3Index = new Set(j.keys); })
+  .catch(() => {});
+function hasMp3(key) {
+  if (!key || missingMp3s.has(key)) return false;
+  return mp3Index ? mp3Index.has(key) : true;
+}
+function mp3PlaybackRate(customRate) {
+  let r = state.slowVoice ? 0.94 : 1.08;
+  if (customRate != null && customRate < 0.9) r *= 0.9; // syllables & words a bit slower
+  return r;
+}
+function playMp3Key(audioKey, customRate, onDone, onFail) {
+  return playSharedUrl(
+    `./audio/${audioKey}.mp3`,
+    () => {
+      if (!mp3VoiceConfirmed) {
+        mp3VoiceConfirmed = true;
+        const bar = document.getElementById("voice-status-bar");
+        const msg = document.getElementById("voice-status-msg");
+        if (msg) msg.textContent = "✅ Студійна українська озвучка (MP3) активна!";
+        if (bar) bar.classList.add("hidden");
+      }
+      if (onDone) onDone();
+    },
+    (isLoadError) => {
+      if (isLoadError) missingMp3s.add(audioKey);
+      onFail();
+    },
+    mp3PlaybackRate(customRate)
+  );
+}
+
 // 3-tier iPad-safe audio playback: 1) Dad recording -> 2) Bundled ./audio/<key>.mp3 -> 3) Browser Uk TTS
 function playKeyedAudio(audioKey, fallbackText, customRate = null, onDone = null) {
   if (!state.voiceEnabled) { if (onDone) onDone(); return false; }
@@ -867,30 +926,11 @@ function playKeyedAudio(audioKey, fallbackText, customRate = null, onDone = null
   if (audioKey && dadVoiceCache[audioKey]) {
     return playDadClipOnly(audioKey, onDone);
   }
-  // Tier 2: Bundled studio Ukrainian MP3 in ./audio/<key>.mp3 (works on Netlify / Firebase / local server!)
-  if (audioKey && !playKeyedAudio.missingMp3s?.has(audioKey)) {
-    const mp3Rate = state.slowVoice ? 0.94 : 1.08;
-    return playSharedUrl(
-      `./audio/${audioKey}.mp3`,
-      () => {
-        if (!mp3VoiceConfirmed) {
-          mp3VoiceConfirmed = true;
-          const bar = document.getElementById("voice-status-bar");
-          const msg = document.getElementById("voice-status-msg");
-          if (msg) msg.textContent = "✅ Студійна українська озвучка (MP3) активна!";
-          if (bar) bar.classList.add("hidden");
-        }
-        if (onDone) onDone();
-      },
-      () => {
-        if (!playKeyedAudio.missingMp3s) playKeyedAudio.missingMp3s = new Set();
-        playKeyedAudio.missingMp3s.add(audioKey);
-        speakText(fallbackText, customRate, false, onDone);
-      },
-      mp3Rate
-    );
+  // Tier 2: Bundled studio Ukrainian MP3 (named key, then phrase key of the same text)
+  if (hasMp3(audioKey)) {
+    return playMp3Key(audioKey, customRate, onDone, () => speakText(fallbackText, customRate, false, onDone));
   }
-  // Tier 3: Browser Ukrainian TTS
+  // Tier 3: phrase MP3 or browser Ukrainian TTS
   return speakText(fallbackText, customRate, false, onDone);
 }
 
@@ -927,14 +967,24 @@ function toggleIpadTheme() {
 
 let speakDelayTimer = null;
 function speakText(text, customRate = null, forceAllowNonUk = false, onDone = null) {
+  if (!state.voiceEnabled || !text) { if (onDone) onDone(); return false; }
+  const key = phraseKey(text);
+  if (dadVoiceCache[key]) return playDadClipOnly(key, onDone);
+  if (hasMp3(key)) {
+    return playMp3Key(key, customRate, onDone, () => speakTTS(text, customRate, forceAllowNonUk, onDone));
+  }
+  return speakTTS(text, customRate, forceAllowNonUk, onDone);
+}
+
+// Browser (system) voice. Used only when a phrase has no MP3.
+function speakTTS(text, customRate = null, forceAllowNonUk = false, onDone = null) {
   if (!state.voiceEnabled || !("speechSynthesis" in window)) { if (onDone) onDone(); return false; }
   try {
     stopActiveAudio();
     const activeVoice = detectUkVoice(false);
     if (voicesChecked && !activeVoice && !forceAllowNonUk) {
-      const bar = document.getElementById("voice-status-bar");
-      if (bar) bar.classList.remove("hidden");
-      sfxPop();
+      // No Ukrainian system voice: stay quiet instead of reading with a foreign voice.
+      // (The voice setup panel is still available under ⚙️ Голос for Dad.)
       if (onDone) onDone();
       return false;
     }
@@ -1043,9 +1093,7 @@ function refreshActiveTab(tabId) {
   if (tabId === 'studio') {
     setTimeout(() => { resizeStudioCanvas(); drawStudio(); }, 30);
     renderShapeButtonsBar();
-    renderWorkshopChallenges();
-    renderSceneObjectList();
-    renderInspector();
+    updateStudioUI();
   }
   if (tabId === 'quiz') renderQuiz();
   if (tabId === 'diploma') renderDiploma();
@@ -2169,7 +2217,7 @@ function renderCartoonBlock(epId, canvasId = 'cartoon-canvas') {
   const ep = CARTOON_LECTURES[epId];
   const watched = !!cartoonState.watched[epId];
   return `
-    <div class="rounded-2xl border-2 border-[var(--primary)] bg-[var(--content)] overflow-hidden shadow-sm">
+    <div id="${canvasId}-block" class="rounded-2xl border-2 border-[var(--primary)] bg-[var(--content)] overflow-hidden shadow-sm">
       <!-- Block Header -->
       <div class="px-4 py-2.5 bg-[var(--card)] border-b border-[var(--card-border)] flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-2">
@@ -2499,10 +2547,13 @@ const LESSON_INTROS = [
 ];
 
 function renderLesson(idx, autoSpeak = false) {
-  stopCartoon(false);
+  const box = document.getElementById('lesson-content');
+  // Same lesson re-rendered by a mini-game -> keep the cartoon running instead of restarting it
+  const prevBlock = (!autoSpeak && state.activeLesson === idx && box) ? document.getElementById('lesson-cartoon-block') : null;
+  const keepCartoon = !!(prevBlock && cartoonState.canvasId === 'lesson-cartoon' && cartoonState.epId === idx);
+  if (!keepCartoon) stopCartoon(false);
   state.activeLesson = idx;
   renderLessonPills();
-  const box = document.getElementById('lesson-content');
   if (autoSpeak && state.voiceEnabled) speakText(LESSON_INTROS[idx]);
 
   if (idx === 0) {
@@ -2805,7 +2856,12 @@ function renderLesson(idx, autoSpeak = false) {
       ${lessonFooterNav(4)}
     `;
   }
-  setTimeout(() => mountCartoonPreview(idx, 'lesson-cartoon'), 25);
+  if (keepCartoon) {
+    const fresh = document.getElementById('lesson-cartoon-block');
+    if (fresh) fresh.replaceWith(prevBlock);
+  } else {
+    setTimeout(() => mountCartoonPreview(idx, 'lesson-cartoon'), 25);
+  }
 }
 
 function lessonFooterNav(idx) {
@@ -3970,6 +4026,11 @@ updateGlobalProgress();
 
 window.addEventListener('resize', () => { resizeStudioCanvas(); drawStudio(); drawL2Canvas(); drawCartoonFrame(performance.now()); });
 window.addEventListener('themechange', () => { drawStudio(); drawL2Canvas(); drawCartoonFrame(performance.now()); });
+</script>
+<script>
+  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));
+  }
 </script>
 </body>
 </html>

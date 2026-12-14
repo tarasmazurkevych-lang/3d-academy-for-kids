@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Генератор студійної української озвучки (83 MP3-файли) для додатку «Академія 3D-Друку».
+Генератор студійної української озвучки (усі фрази застосунку) для додатку «Академія 3D-Друку».
 Використовує безкоштовний нейронний голос Microsoft Edge TTS:
   - uk-UA-OstapNeural  (чоловічий, теплий і чіткий — за замовчуванням)
   - uk-UA-PolinaNeural (жіночий, м'який і виразний — через --voice polina)
@@ -13,6 +13,7 @@
 
 import argparse
 import asyncio
+import json
 import os
 import re
 import sys
@@ -127,6 +128,24 @@ CLIPS = {
 }
 
 
+def load_all_clips() -> dict:
+    """Named clips above + every phrase the app speaks (audio_phrases.json, made by tools/collect_phrases.cjs)."""
+    clips = dict(CLIPS)
+    phrases_file = Path(__file__).resolve().parent / "audio_phrases.json"
+    if phrases_file.exists():
+        clips.update(json.loads(phrases_file.read_text(encoding="utf-8")))
+    else:
+        print("⚠️  Не знайдено audio_phrases.json — генерую лише основні кліпи.")
+    return clips
+
+
+def write_index(out_dir: Path, clips: dict) -> int:
+    """public/audio/index.json: list of available clips. The app and the offline cache read it."""
+    keys = sorted(k for k in clips if (out_dir / f"{k}.mp3").exists())
+    (out_dir / "index.json").write_text(json.dumps({"keys": keys}, ensure_ascii=False), encoding="utf-8")
+    return len(keys)
+
+
 async def generate_one(edge_tts, key: str, text: str, voice: str, rate: str, out_dir: Path, sem: asyncio.Semaphore, force: bool):
     out_file = out_dir / f"{key}.mp3"
     if out_file.exists() and out_file.stat().st_size > 500 and not force:
@@ -148,13 +167,14 @@ async def main_async(voice_key: str, rate: str, force: bool, dry_run: bool):
     out_dir = base_dir / "public" / "audio"
     out_dir.mkdir(parents=True, exist_ok=True)
     voice_name = VOICES[voice_key]
+    all_clips = load_all_clips()
 
     print(f"🎙️  Академія 3D-Друку — Генератор української озвучки")
-    print(f"    Голос: {voice_name} | Темп: {rate} | Всього файлів: {len(CLIPS)}")
+    print(f"    Голос: {voice_name} | Темп: {rate} | Всього файлів: {len(all_clips)}")
     print(f"    Папка: {out_dir}")
 
     if dry_run:
-        print("✅ Dry-run OK! Усі ключі перевірено:", len(CLIPS))
+        print("✅ Dry-run OK! Усі ключі перевірено:", len(all_clips))
         return 0
 
     try:
@@ -164,7 +184,7 @@ async def main_async(voice_key: str, rate: str, force: bool, dry_run: bool):
         return 1
 
     sem = asyncio.Semaphore(4)
-    tasks = [generate_one(edge_tts, k, t, voice_name, rate, out_dir, sem, force) for k, t in CLIPS.items()]
+    tasks = [generate_one(edge_tts, k, t, voice_name, rate, out_dir, sem, force) for k, t in all_clips.items()]
 
     done = 0
     errors = []
@@ -173,16 +193,17 @@ async def main_async(voice_key: str, rate: str, force: bool, dry_run: bool):
         done += 1
         if status.startswith("err"):
             errors.append((key, status))
-            print(f"  [{done:02d}/{len(CLIPS)}] ⚠️  {key}: {status}")
+            print(f"  [{done:03d}/{len(all_clips)}] ⚠️  {key}: {status}")
         else:
             mark = "⏭️" if status == "skip" else "✅"
-            print(f"  [{done:02d}/{len(CLIPS)}] {mark} {key}.mp3")
+            print(f"  [{done:03d}/{len(all_clips)}] {mark} {key}.mp3")
 
+    available = write_index(out_dir, all_clips)
     if errors:
         print(f"\n⚠️ Завершено з помилками ({len(errors)}). Запустіть скрипт ще раз — він докачає лише пропущені файли!")
         return 1
 
-    print("\n🎉 ГОТОВО! Усі 83 українські MP3-файли збережено в public/audio/!")
+    print(f"\n🎉 ГОТОВО! {available} українських MP3-файлів збережено в public/audio/!")
     print("👉 Тепер перетягніть папку 'public' на https://app.netlify.com/drop — і відкривайте посилання на iPad!")
     return 0
 

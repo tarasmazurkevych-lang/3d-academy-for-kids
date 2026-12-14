@@ -38,17 +38,36 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install build tools (jsdom, tailwindcss)
+        run: npm install --no-save --no-audit --no-fund jsdom@24 tailwindcss@3
+
+      - name: Collect every spoken phrase from index.html
+        run: node tools/collect_phrases.cjs
+
+      - name: Build Tailwind CSS (offline, no CDN)
+        run: npx tailwindcss -c tailwind.config.js -i tailwind.input.css -o public/tailwind.css --minify
+
+      - name: Stamp service worker with this build
+        run: sed -i "s/__BUILD__/${GITHUB_SHA::12}/" public/sw.js
+
       - name: Install edge-tts
         run: pip install --upgrade edge-tts
 
-      - name: Generate all 83 Ukrainian MP3 voice clips
+      - name: Generate Ukrainian MP3 voice clips (lessons + every phrase)
         run: python3 generate_uk_audio.py --voice "${{ inputs.voice || 'ostap' }}"
 
       - name: Verify generated MP3 files
         run: |
           COUNT=$(ls -1 public/audio/*.mp3 | wc -l)
-          echo "Generated $COUNT MP3 files!"
-          test "$COUNT" -ge 80
+          EXPECTED=$(python3 -c "import json;print(len(json.load(open('public/audio/index.json'))['keys']))")
+          echo "Generated $COUNT MP3 files, index lists $EXPECTED"
+          test "$COUNT" -ge "$EXPECTED"
+          test "$EXPECTED" -ge 300
 
       - name: Setup GitHub Pages
         uses: actions/configure-pages@v5
