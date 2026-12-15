@@ -482,6 +482,7 @@ let state = {
   readingDone: { match: false, build: false },      // 2 stars
   workshopDone: { tower: false, house: false, rocket: false, keychain: false }, // up to 3 stars
   quizBestScore: 0, // >= 9/12 gives 2 stars -> Total 12 stars!
+  examReview: [],   // lessons (0..4) to rewatch after a failed exam attempt
   dadChecks: [false, false, false, false, false, false],
   activeLesson: 0
 };
@@ -510,6 +511,66 @@ function getStarsCount() {
   const workshopStars = Math.min(3, wsCount); // 0..3
   const quizStars = state.quizBestScore >= 9 ? 2 : (state.quizBestScore >= 6 ? 1 : 0); // 0..2
   return { total: lessonStars + readingStars + workshopStars + quizStars, lessonStars, readingStars, workshopStars, quizStars, wsCount };
+}
+
+// ==================== EXAM ADMISSION ====================
+// The exam opens only after learning: all 5 lessons done and at least EXAM_MIN_STARS stars
+// earned outside the exam. After a failed attempt the lessons with mistakes must be rewatched.
+const EXAM_MIN_STARS = 7;
+const LESSON_NAMES = ['Шлях іграшки', 'Осі 3D', 'Фігури і Дірка', 'Шари і Опора', 'Правило СТОП'];
+function examLockInfo() {
+  const s = getStarsCount();
+  const lessonsLeft = state.lessonsDone.filter(d => !d).length;
+  const starsLeft = Math.max(0, EXAM_MIN_STARS - (s.total - s.quizStars));
+  return { locked: lessonsLeft > 0 || starsLeft > 0, lessonsLeft, starsLeft, review: state.examReview || [] };
+}
+function examLockText(info) {
+  const parts = [];
+  if (info.lessonsLeft > 0) parts.push(`пройди всі 5 уроків (залишилось ${info.lessonsLeft})`);
+  if (info.starsLeft > 0) parts.push(`збери ще ${info.starsLeft} ⭐ (потрібно ${EXAM_MIN_STARS})`);
+  return 'Щоб відкрити екзамен: ' + parts.join(' і ') + '.';
+}
+function speakSequence(texts, onDone = null) {
+  const list = texts.filter(Boolean);
+  const step = (i) => { if (i >= list.length) { if (onDone) onDone(); return; } speakText(list[i], null, false, () => step(i + 1)); };
+  step(0);
+}
+function speakExamLock(info) {
+  const seq = ['Екзамен поки закритий!'];
+  if (info.lessonsLeft > 0) seq.push(`Залишилось уроків: ${info.lessonsLeft}.`);
+  if (info.starsLeft > 0) seq.push(`Ще потрібно зірок: ${info.starsLeft}.`);
+  speakSequence(seq);
+}
+function showToast(text) {
+  let t = document.getElementById('app-toast');
+  if (!t) {
+    t = document.createElement('div');
+    t.id = 'app-toast';
+    t.className = 'fixed left-1/2 -translate-x-1/2 bottom-6 z-50 max-w-md w-[calc(100%-2rem)] px-4 py-3 rounded-2xl bg-[var(--card)] border-2 border-[var(--warning)] text-sm font-bold shadow-xl text-center';
+    document.body.appendChild(t);
+  }
+  t.textContent = text;
+  t.classList.remove('hidden');
+  clearTimeout(t._h);
+  t._h = setTimeout(() => t.classList.add('hidden'), 5000);
+}
+function updateExamTab() {
+  const btn = document.querySelector('.tab-btn[data-tab="quiz"]');
+  if (!btn) return;
+  const info = examLockInfo();
+  btn.classList.toggle('opacity-50', info.locked);
+  btn.setAttribute('aria-disabled', info.locked ? 'true' : 'false');
+  btn.title = info.locked ? examLockText(info) : 'Екзамен відкрито!';
+  btn.innerHTML = info.locked
+    ? `🔒 Екзамен <span class="ml-1 px-1.5 py-0.5 rounded-md bg-[var(--content)] border border-[var(--border)] text-[10px] font-extrabold">ще ${info.lessonsLeft > 0 ? info.lessonsLeft + ' ур.' : info.starsLeft + ' ⭐'}</span>`
+    : '🎯 Екзамен';
+}
+function onCartoonWatched(epId) {
+  if (epId <= 4 && (state.examReview || []).includes(epId)) {
+    state.examReview = state.examReview.filter(i => i !== epId);
+    saveState();
+    if (!state.examReview.length) speakText('Ти все повторив! Екзамен знову відкритий!');
+  }
 }
 
 // ==================== SOUND EFFECTS & UKRAINIAN VOICE ENGINE ====================
@@ -1072,6 +1133,7 @@ function updateGlobalProgress() {
   const pct = Math.round((s.total / 12) * 100);
   document.getElementById('global-progress-bar').style.width = pct + '%';
   document.getElementById('global-stars-text').textContent = `${s.total} / 12 ⭐`;
+  updateExamTab();
   document.getElementById('voice-mode-btn').textContent = state.voiceEnabled ? '🔊 Голос: УВІМК' : '🔇 Голос: ВИМК';
   document.getElementById('speed-mode-btn').textContent = state.slowVoice ? '🐢 Повільно' : '🐇 Звичайно';
   document.getElementById('syllable-mode-btn').textContent = state.syllableMode ? '📖 Скла-ди: УВІМК' : '📖 Склади: ВИМК';
@@ -1100,6 +1162,10 @@ function refreshActiveTab(tabId) {
 }
 
 function switchTab(tabId) {
+  if (tabId === 'quiz') {
+    const info = examLockInfo();
+    if (info.locked) { showToast('🔒 ' + examLockText(info)); speakExamLock(info); return; }
+  }
   if (typeof stopCartoon === 'function') stopCartoon();
   ['map', 'reading', 'lessons', 'studio', 'quiz', 'diploma'].forEach(id => {
     document.getElementById('tab-' + id).classList.toggle('hidden', id !== tabId);
@@ -2423,6 +2489,7 @@ function startCartoonScene() {
         // Finished cartoon!
         cartoonState.isPlaying = false;
         cartoonState.watched[epId] = true;
+        onCartoonWatched(epId);
         if (bar) bar.style.width = '100%';
         sfxSuccess();
         updateCartoonChrome();
@@ -3677,6 +3744,7 @@ const QUIZ_QUESTIONS = [
       { icon: '🎨', plain: 'З пензлика', syl: 'З пенз·ли·ка' }
     ],
     correct: 1,
+    lesson: 0,
     explain: 'Точно! Спочатку народжується ІДЕЯ і 3D-МОДЕЛЬ на комп’ютері!'
   },
   {
@@ -3688,6 +3756,7 @@ const QUIZ_QUESTIONS = [
       { icon: '🧊', plain: 'З льоду', syl: 'З льо·ду' }
     ],
     correct: 1,
+    lesson: 0,
     explain: 'Молодець! Принтер друкує кольоровою ниткою ПЛАСТИКУ!'
   },
   {
@@ -3699,6 +3768,7 @@ const QUIZ_QUESTIONS = [
       { icon: '🎵', plain: 'Грає музику', syl: 'Гра·є му·зи·ку' }
     ],
     correct: 0,
+    lesson: 0,
     explain: 'Так! Слайсер ріже модель на тонкі ШАРИ, як млинці!'
   },
   {
@@ -3710,6 +3780,7 @@ const QUIZ_QUESTIONS = [
       { icon: '3️⃣', plain: '3 (X, Y і Z)', syl: '3 (X, Y і Z)' }
     ],
     correct: 2,
+    lesson: 1,
     explain: 'Бінго! Три виміри — ширина, довжина і висота!'
   },
   {
@@ -3721,6 +3792,7 @@ const QUIZ_QUESTIONS = [
       { icon: '🔊', plain: 'Змінює звук', syl: 'Змі·ню·є звук' }
     ],
     correct: 1,
+    lesson: 1,
     explain: 'Правильно! Синя вісь Z — це висота, вгору і вниз!'
   },
   {
@@ -3732,6 +3804,7 @@ const QUIZ_QUESTIONS = [
       { icon: '📄', plain: 'З паперу', syl: 'З па·пе·ру' }
     ],
     correct: 0,
+    lesson: 2,
     explain: 'Супер! Циліндр — корпус ракети, а Конус зверху — гострий ніс!'
   },
   {
@@ -3743,6 +3816,7 @@ const QUIZ_QUESTIONS = [
       { icon: '🔄', plain: 'Перевернути екран', syl: 'Пе·ре·вер·ну·ти' }
     ],
     correct: 1,
+    lesson: 2,
     explain: 'Геніально! Фігура ДІРКА вирізає отвір, як формочка для печива!'
   },
   {
@@ -3754,6 +3828,7 @@ const QUIZ_QUESTIONS = [
       { icon: '😴', plain: 'Почекати до завтра', syl: 'По·че·ка·ти' }
     ],
     correct: 0,
+    lesson: 2,
     explain: 'Точно! Інструмент РОЗМІР розтягує будь-яку фігуру!'
   },
   {
@@ -3765,6 +3840,7 @@ const QUIZ_QUESTIONS = [
       { icon: '❄️', plain: 'Вона замерзне', syl: 'За·мерз·не' }
     ],
     correct: 1,
+    lesson: 3,
     explain: 'Правильно! Через гравітацію пластик впаде — потрібна ОПОРА!'
   },
   {
@@ -3776,6 +3852,7 @@ const QUIZ_QUESTIONS = [
       { icon: '🧊', plain: 'Воно холодне', syl: 'Во·но хо·лод·не' }
     ],
     correct: 0,
+    lesson: 4,
     explain: 'Молодець! Сопло гарячіше за праску — дивимося тільки очима!'
   },
   {
@@ -3787,6 +3864,7 @@ const QUIZ_QUESTIONS = [
       { icon: '🎨', plain: 'Бо закінчився колір', syl: 'Не·ма·є ко·льо·ру' }
     ],
     correct: 0,
+    lesson: 3,
     explain: 'Точно! Сіточка робить іграшку міцною, легкою і швидкою у друці!'
   },
   {
@@ -3798,16 +3876,184 @@ const QUIZ_QUESTIONS = [
       { icon: '❌', plain: 'Нічого не робити', syl: 'Ні·чо·го' }
     ],
     correct: 1,
+    lesson: 4,
     explain: 'Мудро! Справжні інженери починають із простої моделі і йдуть до складного!'
+  },
+  {
+    icon: '🌽',
+    q: 'З чого роблять безпечний філамент для дітей?',
+    opts: [
+      { icon: '🌽', plain: 'З кукурудзи', syl: 'З ку·ку·ру·дзи' },
+      { icon: '🍬', plain: 'З цукерок', syl: 'З цу·ке·рок' },
+      { icon: '🪨', plain: 'З каміння', syl: 'З ка·мін·ня' }
+    ],
+    correct: 0,
+    lesson: 0,
+    explain: 'Так! Пластикову нитку роблять навіть із кукурудзи, тому вона безпечна!'
+  },
+  {
+    icon: '🤖',
+    q: 'Що робить принтер із пластиковою ниткою?',
+    opts: [
+      { icon: '🔥', plain: 'Гріє і кладе шар за шаром', syl: 'Грі·є і кла·де ша·ри' },
+      { icon: '🖌️', plain: 'Фарбує стіни', syl: 'Фар·бу·є сті·ни' },
+      { icon: '🪢', plain: 'Зав’язує вузлом', syl: 'За·в’я·зу·є вуз·лом' }
+    ],
+    correct: 0,
+    lesson: 0,
+    explain: 'Правильно! Принтер гріє нитку і кладе її шар за шаром знизу вгору!'
+  },
+  {
+    icon: '🔴',
+    q: 'Яка вісь рухає фігуру вліво і вправо?',
+    opts: [
+      { icon: '🔴', plain: 'Червона вісь X', syl: 'Чер·во·на X' },
+      { icon: '🔵', plain: 'Синя вісь Z', syl: 'Си·ня Z' },
+      { icon: '🟡', plain: 'Жовта вісь', syl: 'Жов·та' }
+    ],
+    correct: 0,
+    lesson: 1,
+    explain: 'Точно! Червона вісь X — це вліво і вправо!'
+  },
+  {
+    icon: '🟢',
+    q: 'Яка вісь рухає фігуру ближче і далі?',
+    opts: [
+      { icon: '🟢', plain: 'Зелена вісь Y', syl: 'Зе·ле·на Y' },
+      { icon: '🔴', plain: 'Червона вісь X', syl: 'Чер·во·на X' },
+      { icon: '🔵', plain: 'Синя вісь Z', syl: 'Си·ня Z' }
+    ],
+    correct: 0,
+    lesson: 1,
+    explain: 'Супер! Зелена вісь Y — це ближче і далі!'
+  },
+  {
+    icon: '🧊',
+    q: 'Чим 3D-куб відрізняється від квадрата на папері?',
+    opts: [
+      { icon: '📏', plain: 'У нього є висота', syl: 'Є ви·со·та' },
+      { icon: '📄', plain: 'Він плаский', syl: 'Він плас·кий' },
+      { icon: '🖍️', plain: 'Він тільки малюнок', syl: 'Тіль·ки ма·лю·нок' }
+    ],
+    correct: 0,
+    lesson: 1,
+    explain: 'Молодець! У 3D-куба є висота, тому його можна покрутити в руках!'
+  },
+  {
+    icon: '🏰',
+    q: 'З чого складаються навіть великі роботи і замки?',
+    opts: [
+      { icon: '🔷', plain: 'З простих фігур', syl: 'З прос·тих фі·гур' },
+      { icon: '💧', plain: 'З води', syl: 'З во·ди' },
+      { icon: '🎨', plain: 'З фарби', syl: 'З фар·би' }
+    ],
+    correct: 0,
+    lesson: 2,
+    explain: 'Так! Великі моделі збирають із куба, циліндра, конуса і кулі!'
+  },
+  {
+    icon: '🔄',
+    q: 'Як поставити фігуру боком?',
+    opts: [
+      { icon: '🔄', plain: 'Покрутити її', syl: 'По·кру·ти·ти' },
+      { icon: '🗑️', plain: 'Видалити її', syl: 'Ви·да·ли·ти' },
+      { icon: '🖌️', plain: 'Перефарбувати', syl: 'Пе·ре·фар·бу·ва·ти' }
+    ],
+    correct: 0,
+    lesson: 2,
+    explain: 'Правильно! Суперсила Крутити повертає фігуру як треба!'
+  },
+  {
+    icon: '🏗️',
+    q: 'Як допомогти деталі не впасти під час друку?',
+    opts: [
+      { icon: '🏗️', plain: 'Поставити опору', syl: 'Пос·та·ви·ти О·ПО·РУ' },
+      { icon: '💨', plain: 'Дмухати на неї', syl: 'Дму·ха·ти' },
+      { icon: '💡', plain: 'Вимкнути світло', syl: 'Вим·кну·ти світ·ло' }
+    ],
+    correct: 0,
+    lesson: 3,
+    explain: 'Точно! Опора тримає деталь, або деталь кладуть широким дном на стіл!'
+  },
+  {
+    icon: '🥞',
+    q: 'Як росте іграшка в принтері?',
+    opts: [
+      { icon: '⬆️', plain: 'Шар за шаром знизу вгору', syl: 'Шар за ша·ром уго·ру' },
+      { icon: '⬇️', plain: 'Зверху вниз одразу', syl: 'Звер·ху вниз' },
+      { icon: '✨', plain: 'З’являється сама', syl: 'З’яв·ля·єть·ся са·ма' }
+    ],
+    correct: 0,
+    lesson: 3,
+    explain: 'Так! Іграшка росте шар за шаром, як стопка млинців!'
+  },
+  {
+    icon: '🔁',
+    q: 'Перша фігурка вийшла кривою. Що робимо?',
+    opts: [
+      { icon: '🔁', plain: 'Пробуємо ще раз', syl: 'Про·бу·є·мо ще раз' },
+      { icon: '😢', plain: 'Кидаємо все', syl: 'Ки·да·є·мо все' },
+      { icon: '😠', plain: 'Сваримо принтер', syl: 'Сва·ри·мо прин·тер' }
+    ],
+    correct: 0,
+    lesson: 4,
+    explain: 'Молодець! Навіть інженери ракет пробують багато разів!'
+  },
+  {
+    icon: '👨‍👦',
+    q: 'З ким вмикаємо принтер і заправляємо пластик?',
+    opts: [
+      { icon: '👨‍👦', plain: 'Разом із татом', syl: 'Ра·зом із та·том' },
+      { icon: '🌙', plain: 'Сам уночі', syl: 'Сам у·но·чі' },
+      { icon: '🐱', plain: 'З котиком', syl: 'З ко·ти·ком' }
+    ],
+    correct: 0,
+    lesson: 4,
+    explain: 'Правильно! Ви з татом — справжня команда інженерів!'
+  },
+  {
+    icon: '⏳',
+    q: 'Іграшка друкується довго. Що робимо?',
+    opts: [
+      { icon: '⏳', plain: 'Спокійно чекаємо', syl: 'Спо·кій·но че·ка·є·мо' },
+      { icon: '✋', plain: 'Тягнемо її руками', syl: 'Тяг·не·мо ру·ка·ми' },
+      { icon: '🚪', plain: 'Відкриваємо принтер', syl: 'Від·кри·ва·є·мо' }
+    ],
+    correct: 0,
+    lesson: 4,
+    explain: 'Точно! Терпіння — іграшка росте, як пиріг у духовці!'
   }
 ];
 
 let quizStarted = false, quizIndex = 0, quizScore = 0, quizPicked = null, quizFinished = false;
+let quizSet = [];          // 12 questions of this attempt: { q, opts (shuffled), correct, lesson }
+let quizMistakes = [];     // lessons (0..4) of wrong answers in this attempt
+const QUIZ_LEN = 12;
+
+function shuffled(arr) {
+  const a = arr.slice();
+  for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  return a;
+}
+// 2 questions from every lesson + 2 random, in random order; answer options shuffled too,
+// so the exam can't be passed by remembering positions.
+function buildQuizSet() {
+  const byLesson = [0, 1, 2, 3, 4].map(l => shuffled(QUIZ_QUESTIONS.filter(q => q.lesson === l)));
+  let picked = byLesson.flatMap(list => list.slice(0, 2));
+  const rest = shuffled(QUIZ_QUESTIONS.filter(q => !picked.includes(q)));
+  picked = shuffled(picked.concat(rest.slice(0, QUIZ_LEN - picked.length)));
+  return picked.map(q => {
+    const order = shuffled([0, 1, 2]);
+    return { q, opts: order.map(i => q.opts[i]), correct: order.indexOf(q.correct), lesson: q.lesson };
+  });
+}
 
 function startQuizNow() {
   stopCartoon(true);
+  if ((state.examReview || []).length) { renderQuiz(false); speakText('Спочатку повтори уроки з помилками — подивись мультик до кінця!'); return; }
+  quizSet = buildQuizSet();
   quizStarted = true;
-  quizIndex = 0; quizScore = 0; quizPicked = null; quizFinished = false;
+  quizIndex = 0; quizScore = 0; quizPicked = null; quizFinished = false; quizMistakes = [];
   renderQuiz(true);
 }
 
@@ -3818,29 +4064,38 @@ function resetQuiz() {
   renderQuiz(false);
 }
 
+const QUIZ_LETTERS = ['А', 'Б', 'В'];
 function speakQuizQuestion() {
-  const q = QUIZ_QUESTIONS[quizIndex];
-  if (!q) return;
-  const full = `Питання ${quizIndex + 1}. ${q.q} Варіант А: ${q.opts[0].plain}. Варіант Б: ${q.opts[1].plain}. Варіант В: ${q.opts[2].plain}.`;
-  playKeyedAudio(`quiz_${quizIndex}`, full);
+  const item = quizSet[quizIndex];
+  if (!item) return;
+  const seq = [`Питання ${quizIndex + 1}.`, item.q.q];
+  item.opts.forEach((o, i) => { seq.push(`Варіант ${QUIZ_LETTERS[i]}.`); seq.push(o.plain); });
+  speakSequence(seq);
 }
 
 function answerQuiz(optIdx) {
   if (quizPicked !== null) return;
   quizPicked = optIdx;
-  const q = QUIZ_QUESTIONS[quizIndex];
-  if (optIdx === q.correct) { quizScore++; sfxSuccess(); playKeyedAudio('quiz_exp_' + quizIndex, 'Правильно! ' + q.explain); }
-  else { sfxRetry(); playKeyedAudio('quiz_exp_' + quizIndex, 'Майже! ' + q.explain); }
+  const item = quizSet[quizIndex];
+  if (optIdx === item.correct) { quizScore++; sfxSuccess(); speakText(item.q.explain); }
+  else {
+    sfxRetry();
+    if (!quizMistakes.includes(item.lesson)) quizMistakes.push(item.lesson);
+    speakText(`Майже! Цю тему ми вивчали в уроці ${item.lesson + 1}. Повтори його — і все вийде!`);
+  }
   renderQuiz(false);
 }
 
 function nextQuizQuestion() {
-  if (quizIndex < QUIZ_QUESTIONS.length - 1) {
+  if (quizIndex < quizSet.length - 1) {
     quizIndex++; quizPicked = null;
     renderQuiz(true);
   } else {
     quizFinished = true;
-    if (quizScore > state.quizBestScore) { state.quizBestScore = quizScore; saveState(); }
+    if (quizScore > state.quizBestScore) state.quizBestScore = quizScore;
+    // Failed attempt: the lessons with mistakes must be rewatched before the next try
+    state.examReview = quizScore >= 9 ? [] : quizMistakes.slice().sort();
+    saveState();
     if (quizScore >= 9) {
       launchConfetti();
       speakText(`Вітаю! Ти склав екзамен на ${quizScore} із 12! Ти справжній юний 3D-інженер!`);
@@ -3849,6 +4104,11 @@ function nextQuizQuestion() {
     }
     renderQuiz(false);
   }
+}
+
+function reviewLessonsHtml(list) {
+  return `<div class="flex flex-wrap justify-center gap-2">${list.map(i =>
+    `<button onclick="state.activeLesson=${i}; switchTab('lessons')" class="px-3 py-2 rounded-xl border-2 border-[var(--warning)] bg-[var(--content)] text-sm font-bold cursor-pointer">🎬 Урок ${i + 1}: ${LESSON_NAMES[i]}</button>`).join('')}</div>`;
 }
 
 function renderQuiz(autoRead = false) {
@@ -3871,13 +4131,17 @@ function renderQuiz(autoRead = false) {
 
         <div class="p-4 rounded-2xl bg-[var(--content)] border border-[var(--card-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <div class="text-sm font-bold">🎯 БЛОК 2 • Екзамен (12 веселих питань із голосом)</div>
+            <div class="text-sm font-bold">🎯 БЛОК 2 • Екзамен (12 питань — щоразу нові, із голосом)</div>
             <div class="text-xs text-[var(--muted-foreground)] mt-0.5">Набери мінімум 9 із 12, щоб отримати 2 зірки ⭐ і відкрити Диплом!</div>
           </div>
-          <button onclick="startQuizNow()" class="px-6 py-3 rounded-2xl bg-[var(--primary)] text-[var(--primary-foreground)] text-sm sm:text-base font-extrabold shadow-md cursor-pointer hover:opacity-90 shrink-0 pulse-ring">
+          ${(state.examReview || []).length ? `<button disabled class="px-6 py-3 rounded-2xl bg-[var(--border)] text-sm sm:text-base font-extrabold shrink-0 opacity-70 cursor-not-allowed">🔒 Почати Екзамен</button>` : `<button onclick="startQuizNow()" class="px-6 py-3 rounded-2xl bg-[var(--primary)] text-[var(--primary-foreground)] text-sm sm:text-base font-extrabold shadow-md cursor-pointer hover:opacity-90 shrink-0 pulse-ring">
             🚀 Почати Екзамен!
-          </button>
+          </button>`}
         </div>
+        ${(state.examReview || []).length ? `<div class="p-4 rounded-2xl border-2 border-[var(--warning)] bg-[var(--content)] space-y-3 text-center">
+          <div class="text-sm font-bold">📚 Перед новою спробою повтори уроки, де були помилки — подивись мультик до кінця:</div>
+          ${reviewLessonsHtml(state.examReview)}
+        </div>` : ''}
       </div>
     `;
     setTimeout(() => mountCartoonPreview(5, 'exam-cartoon'), 25);
@@ -3890,12 +4154,13 @@ function renderQuiz(autoRead = false) {
       <div class="text-center max-w-lg mx-auto py-4 space-y-4">
         <div class="text-5xl">${passed ? '🎉🏆🎉' : '💪🤖'}</div>
         <h2 class="text-2xl font-bold">${passed ? 'ЕКЗАМЕН СКЛАДЕНО!' : 'Гарна спроба!'}</h2>
-        <div class="text-3xl font-extrabold text-[var(--primary)] tabular-nums">${quizScore} / ${QUIZ_QUESTIONS.length}</div>
+        <div class="text-3xl font-extrabold text-[var(--primary)] tabular-nums">${quizScore} / ${quizSet.length}</div>
         <p class="text-sm text-[var(--muted-foreground)]">
-          ${passed ? 'Ти чудово знаєш 3D-друк, безпеку і навіть читаєш 3D-слова! Відкривай Диплом!' : 'Треба мінімум 9 правильних. Подивися мультик ще раз і спробуй знову — у тебе вийде!'}
+          ${passed ? 'Ти чудово знаєш 3D-друк, безпеку і навіть читаєш 3D-слова! Відкривай Диплом!' : 'Треба мінімум 9 правильних. Повтори уроки, де були помилки, — і спробуй знову з новими питаннями!'}
         </p>
+        ${!passed && (state.examReview || []).length ? reviewLessonsHtml(state.examReview) : ''}
         <div class="flex flex-wrap justify-center gap-2 pt-2">
-          <button onclick="resetQuiz()" class="px-4 py-2.5 rounded-xl border border-[var(--border)] bg-[var(--content)] text-sm font-bold cursor-pointer">🎬 Мультик і ще раз</button>
+          <button onclick="resetQuiz()" class="px-4 py-2.5 rounded-xl border border-[var(--border)] bg-[var(--content)] text-sm font-bold cursor-pointer">${passed ? '🎬 Мультик і ще раз' : '⬅️ До екзамену'}</button>
           <button onclick="switchTab('diploma')" class="px-4 py-2.5 rounded-xl bg-[var(--primary)] text-[var(--primary-foreground)] text-sm font-bold cursor-pointer">🏆 Диплом</button>
         </div>
       </div>
@@ -3903,12 +4168,13 @@ function renderQuiz(autoRead = false) {
     return;
   }
 
-  const q = QUIZ_QUESTIONS[quizIndex];
-  const pct = Math.round((quizIndex / QUIZ_QUESTIONS.length) * 100);
+  const item = quizSet[quizIndex];
+  const q = item.q;
+  const pct = Math.round((quizIndex / quizSet.length) * 100);
   box.innerHTML = `
     <div class="space-y-4 max-w-2xl mx-auto">
       <div class="flex items-center justify-between text-xs font-bold text-[var(--muted-foreground)]">
-        <span>Питання ${quizIndex + 1} з ${QUIZ_QUESTIONS.length}</span>
+        <span>Питання ${quizIndex + 1} з ${quizSet.length}</span>
         <div class="flex items-center gap-2">
           <span>Правильних: ${quizScore} ✅</span>
           <button onclick="resetQuiz()" class="px-2 py-0.5 rounded-lg border border-[var(--border)] bg-[var(--content)] cursor-pointer">🎬 До мультика</button>
@@ -3927,11 +4193,11 @@ function renderQuiz(autoRead = false) {
       </div>
 
       <div class="space-y-2.5">
-        ${q.opts.map((opt, i) => {
+        ${item.opts.map((opt, i) => {
           let cls = 'bg-[var(--card)] border-[var(--border)] hover:border-[var(--primary)]';
           if (quizPicked !== null) {
-            if (i === q.correct) cls = 'bg-[var(--content)] border-2 border-[var(--success)]';
-            else if (i === quizPicked) cls = 'bg-[var(--content)] border-2 border-[var(--error)]';
+            // Only the child's own choice is coloured: a wrong answer does not reveal the right one
+            if (i === quizPicked) cls = 'bg-[var(--content)] border-2 ' + (i === item.correct ? 'border-[var(--success)]' : 'border-[var(--error)]');
             else cls = 'bg-[var(--card)] border-[var(--border)] opacity-55';
           }
           return `<div class="flex items-stretch gap-2">
@@ -3947,12 +4213,12 @@ function renderQuiz(autoRead = false) {
       </div>
 
       ${quizPicked !== null ? `
-        <div class="p-3.5 rounded-xl border text-sm font-bold ${quizPicked === q.correct ? 'border-[var(--success)] text-[var(--success)]' : 'border-[var(--warning)] text-[var(--warning)]'} bg-[var(--content)]">
-          ${quizPicked === q.correct ? '🎉 ' : '💡 '}${q.explain}
+        <div class="p-3.5 rounded-xl border text-sm font-bold ${quizPicked === item.correct ? 'border-[var(--success)] text-[var(--success)]' : 'border-[var(--warning)] text-[var(--warning)]'} bg-[var(--content)]">
+          ${quizPicked === item.correct ? '🎉 ' + q.explain : `💡 Майже! Цю тему ми вивчали в уроці ${item.lesson + 1} «${LESSON_NAMES[item.lesson]}». Повтори його після екзамену — і все вийде!`}
         </div>
         <div class="flex justify-end">
           <button onclick="nextQuizQuestion()" class="px-5 py-2.5 rounded-xl bg-[var(--primary)] text-[var(--primary-foreground)] text-sm font-bold cursor-pointer">
-            ${quizIndex < QUIZ_QUESTIONS.length - 1 ? 'Далі ➡️' : 'Завершити 🏆'}
+            ${quizIndex < quizSet.length - 1 ? 'Далі ➡️' : 'Завершити 🏆'}
           </button>
         </div>
       ` : ''}

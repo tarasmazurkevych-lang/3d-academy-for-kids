@@ -105,6 +105,15 @@ for (let mask = 1; mask < 16; mask++) {
 }
 // Exam answer options and final score
 for (const q of QUIZ_QUESTIONS) for (const opt of q.opts || q.options || []) add(opt.plain);
+// Exam: question numbers, option letters, hints after a mistake, admission messages
+for (let n = 1; n <= 12; n++) add(`Питання ${n}.`);
+for (const l of ['А', 'Б', 'В']) add(`Варіант ${l}.`);
+for (let n = 1; n <= 5; n++) {
+  add(`Майже! Цю тему ми вивчали в уроці ${n}. Повтори його — і все вийде!`);
+  add(`Залишилось уроків: ${n}.`);
+}
+add('Екзамен поки закритий!');
+for (let n = 1; n <= 7; n++) add(`Ще потрібно зірок: ${n}.`);
 for (let score = 0; score <= 12; score++) {
   add(`Вітаю! Ти склав екзамен на ${score} із 12! Ти справжній юний 3D-інженер!`);
   add(`Ти набрав ${score} із 12. Молодець за старання! Спробуй ще раз і забереш дві зірки!`);
