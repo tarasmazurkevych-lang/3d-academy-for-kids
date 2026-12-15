@@ -55,6 +55,9 @@ jobs:
       - name: Stamp service worker with this build
         run: sed -i "s/__BUILD__/${GITHUB_SHA::12}/" public/sw.js
 
+      - name: Use pre-generated ElevenLabs voice (Anton, v3) where the text is unchanged
+        run: python3 tools/use_eleven_audio.py
+
       - name: Install edge-tts
         run: pip install --upgrade edge-tts
 
